@@ -1,0 +1,23 @@
+# ambiente e build
+.venv/
+venv/
+dist/
+build/
+*.egg-info/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# certificados e segredos: nunca versionar
+*.pfx
+*.p12
+*.pem
+*.key
+.env
+.env.*
+
+# saídas da CLI
+notas/
+*.pdf

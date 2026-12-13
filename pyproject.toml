@@ -1,0 +1,58 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "emissor-nfse-nacional"
+version = "0.1.0"
+description = "Biblioteca e CLI em Python para emitir NFS-e pelo Sistema Nacional NFS-e (Sefin Nacional): monta a DPS, valida no XSD oficial, assina e envia."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Kevym Luccas" }]
+keywords = ["nfse", "nfs-e", "nota fiscal", "dps", "sefin", "sistema nacional", "xmldsig"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Natural Language :: Portuguese (Brazilian)",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Office/Business :: Financial :: Accounting",
+]
+dependencies = [
+    "lxml>=5.0",
+    "signxml>=5.4,<6",
+    "cryptography>=42",
+    "httpx>=0.27",
+    "certifi",
+    "pydantic>=2.5,<3",
+    "typer>=0.12",
+    "tomli>=2.0; python_version < '3.11'",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "respx>=0.21"]
+# Verificador independente (libxmlsec1) usado por um teste opcional.
+xmlsec = ["xmlsec>=1.3.14"]
+
+[project.scripts]
+nfse-nacional = "nfse_nacional.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/KevymLuccas/emissor-nfse-nacional"
+Issues = "https://github.com/KevymLuccas/emissor-nfse-nacional/issues"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+nfse_nacional = ["schemas/*/*.xsd", "schemas/*.md", "py.typed"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

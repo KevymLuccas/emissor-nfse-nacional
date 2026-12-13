@@ -1,0 +1,32 @@
+{
+  "numero": 1,
+  "competencia": "2026-12-01",
+  "tomador": {
+    "cnpj": "98.765.432/0001-98",
+    "nome": "Cliente Exemplo S.A.",
+    "email": "financeiro@cliente-exemplo.com.br",
+    "endereco": {
+      "logradouro": "Avenida Exemplo",
+      "numero": "1000",
+      "complemento": "Sala 12",
+      "bairro": "Centro",
+      "codigo_municipio": "3550308",
+      "cep": "01001000"
+    }
+  },
+  "servico": {
+    "codigo_tributacao_nacional": "010701",
+    "descricao": "Suporte técnico em sistemas de informação - dezembro/2026",
+    "municipio_prestacao": "3550308"
+  },
+  "valores": {
+    "valor_servico": "1500.00",
+    "issqn": {
+      "tributacao": 1,
+      "retencao": 1
+    },
+    "total_tributos": {
+      "percentual_simples": "6.00"
+    }
+  }
+}

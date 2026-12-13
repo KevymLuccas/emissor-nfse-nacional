@@ -1,0 +1,38 @@
+# Configuração da empresa emitente (dados FICTÍCIOS de exemplo).
+# A senha do certificado NÃO vai aqui: use a variável NFSE_CERT_SENHA
+# ou digite quando a CLI pedir.
+
+[prestador]
+cnpj = "12.345.678/0001-95"           # CNPJ fictício (dígitos válidos)
+razao_social = "Empresa Exemplo LTDA" # só para uso local; não vai na DPS (regra E0121)
+inscricao_municipal = "12345678"      # opcional
+codigo_municipio = "3550308"          # IBGE do município emissor (São Paulo/SP)
+regime = "simples_nacional"           # simples_nacional | mei | normal
+regime_apuracao_sn = 1                # 1, 2 ou 3 (só para simples_nacional)
+regime_especial = 0                   # 0 nenhum, 1 ato cooperado, ... 9 outros
+telefone = "11999990000"
+email = "contato@empresa-exemplo.com.br"
+
+[emissao]
+serie = "1"                           # 1 a 49999 = aplicativo próprio
+# versao_aplicativo = "minha-empresa/1.0"
+# algoritmo_assinatura = "sha1"       # o manual exige RSA-SHA1; "sha256" fica disponível
+# fuso_horario = "-03:00"
+
+[certificado]
+caminho = "certificado.pfx"           # relativo a este arquivo; nunca versione o .pfx
+
+[api]
+timeout = 30
+# Os endereços abaixo já são os padrões; só mude se a documentação oficial mudar.
+# sefin_producao_restrita = "https://sefin.producaorestrita.nfse.gov.br/SefinNacional"
+# sefin_producao = "https://sefin.nfse.gov.br/SefinNacional"
+# adn_producao_restrita = "https://adn.producaorestrita.nfse.gov.br"
+# adn_producao = "https://adn.nfse.gov.br"
+# caminho_danfse = "/danfse/{chave}"
+
+# Nomes dos campos JSON (configuráveis porque o Swagger oficial só abre com certificado).
+# [api.campos]
+# envio_dps = "dpsXmlGZipB64"
+# chave = "chaveAcesso"
+# nfse_xml = "nfseXmlGZipB64"
