@@ -10,6 +10,8 @@ Biblioteca Python + linha de comando `nfse-nacional`. Ela monta a DPS (leiaute *
 
 > **Status: beta.** Testado com mocks; valide no ambiente de produção restrita antes de usar em produção.
 
+<p align="center"><img src="docs/terminal.png" alt="emissor-nfse-nacional rodando no terminal" width="90%"></p>
+
 ## O problema
 
 O [Sistema Nacional NFS-e](https://www.gov.br/nfse/pt-br) unificou a nota fiscal de serviço: a empresa envia
