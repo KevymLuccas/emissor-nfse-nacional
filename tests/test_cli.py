@@ -15,13 +15,14 @@ from typer.testing import CliRunner
 from nfse_nacional import Ambiente, __version__, compactar_b64, descompactar_b64, erros_xsd, verificar_assinatura
 from nfse_nacional.cli import app
 from nfse_nacional.config import carregar_configuracao, interpretar_fuso
+from nfse_nacional.dps import extrair_id
 from nfse_nacional.erros import ErroDados
 
 EXEMPLOS = Path(__file__).resolve().parents[1] / "exemplos"
 SEFIN = "https://sefin.producaorestrita.nfse.gov.br/SefinNacional"
 SEFIN_PROD = "https://sefin.nfse.gov.br/SefinNacional"
 ADN = "https://adn.producaorestrita.nfse.gov.br"
-NFSE_XML = '<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01"/>'
+NFSE_XML = '<NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.02"/>'
 AMBIENTE = {"NFSE_CERT_SENHA": SENHA_PFX}
 
 
@@ -41,7 +42,7 @@ def pasta(tmp_path, pfx_path) -> Path:
 
 def _rodar(runner, args, pasta, **kw):
     args = [str(a) for a in args]
-    if "--config" not in args and args and args[0] in {"validar", "emitir", "consultar", "danfse", "cancelar"}:
+    if "--config" not in args and args and args[0] in {"validar", "emitir", "consultar", "danfse", "cancelar", "evento"}:
         args += ["--config", str(pasta / "empresa.toml")]
     kw.setdefault("env", AMBIENTE)
     return runner.invoke(app, args, **kw)
@@ -58,7 +59,7 @@ def test_versao(runner):
 def test_ajuda_lista_os_comandos(runner):
     res = runner.invoke(app, ["--help"])
     assert res.exit_code == 0
-    for cmd in ("validar", "emitir", "consultar", "danfse", "cancelar"):
+    for cmd in ("validar", "emitir", "consultar", "danfse", "cancelar", "evento"):
         assert cmd in res.output
 
 
@@ -73,7 +74,7 @@ def test_opcao_desconhecida_e_erro_de_uso(runner):
 def test_validar_os_exemplos_monta_assina_e_nao_envia(runner, pasta):
     res = _rodar(runner, ["validar", pasta / "nota.json", "--saida", pasta / "saida"], pasta)
     assert res.exit_code == 0, res.output
-    assert "XML válido no XSD v1.01" in res.output
+    assert "XML válido no XSD v1.02" in res.output
     assert "assinatura conferida" in res.output
     assert "nada foi enviado" in res.output
     arquivos = list((pasta / "saida").glob("DPS*-dps-assinada.xml"))
@@ -176,6 +177,23 @@ def test_emitir_em_producao_restrita(runner, pasta):
 
 
 @respx.mock
+def test_emitir_grava_a_dps_com_o_id_da_dps_e_nao_com_o_idDps_da_resposta(runner, pasta):
+    # a Sefin devolve em "idDps" o Id da NFS-e ("NFS" + chave)
+    rota = respx.post(f"{SEFIN}/nfse").mock(
+        return_value=httpx.Response(
+            201, json={"idDps": "NFS" + CHAVE, "chaveAcesso": CHAVE, "nfseXmlGZipB64": compactar_b64(NFSE_XML)}
+        )
+    )
+    res = _rodar(runner, ["emitir", "--dados", pasta / "nota.json", "--saida", pasta / "notas"], pasta)
+    assert res.exit_code == 0, res.output
+    enviado = descompactar_b64(json.loads(rota.calls.last.request.content)["dpsXmlGZipB64"])
+    ident = extrair_id(enviado)
+    assert (pasta / "notas" / f"{ident}-dps-assinada.xml").read_text(encoding="utf-8") == enviado
+    assert not list((pasta / "notas").glob("NFS*-dps-assinada.xml"))
+    assert f"Id da DPS: {ident}" in res.output
+
+
+@respx.mock
 def test_emitir_rejeitada_sai_com_4_e_lista_erros(runner, pasta):
     respx.post(f"{SEFIN}/nfse").mock(
         return_value=httpx.Response(400, json={"erros": [{"codigo": "E0008", "descricao": "Data inválida"}]})
@@ -248,7 +266,62 @@ def test_consultar(runner, pasta):
 
 def test_consultar_chave_invalida(runner, pasta):
     res = _rodar(runner, ["consultar", "123"], pasta)
-    assert res.exit_code == 1 and "50 dígitos" in res.output
+    assert res.exit_code == 1 and "chave de acesso da NFS-e inválida" in res.output
+
+
+IDENT_DPS = "DPS355030821234567800019500001000000000000001"
+
+
+@respx.mock
+@pytest.mark.parametrize("informado", [IDENT_DPS, IDENT_DPS[3:]])
+def test_consultar_pelo_id_da_dps(runner, pasta, informado):
+    rota_dps = respx.get(f"{SEFIN}/dps/{IDENT_DPS[3:]}").mock(return_value=httpx.Response(200, json={"chaveAcesso": CHAVE}))
+    respx.get(f"{SEFIN}/nfse/{CHAVE}").mock(
+        return_value=httpx.Response(200, json={"chaveAcesso": CHAVE, "nfseXmlGZipB64": compactar_b64(NFSE_XML)})
+    )
+    res = _rodar(runner, ["consultar", informado, "-o", pasta / "notas"], pasta)
+    assert res.exit_code == 0, res.output
+    assert rota_dps.call_count == 1
+    assert f"chave de acesso {CHAVE}" in res.output
+    assert (pasta / "notas" / f"{CHAVE}-nfse.xml").exists()
+
+
+@respx.mock
+def test_consultar_id_da_dps_inexistente_mostra_o_erro_da_api(runner, pasta):
+    respx.get(f"{SEFIN}/dps/{IDENT_DPS[3:]}").mock(
+        return_value=httpx.Response(404, json={"erro": {"codigo": "E2400", "descricao": "DPS não encontrada"}})
+    )
+    res = _rodar(runner, ["consultar", IDENT_DPS], pasta)
+    assert res.exit_code == 4
+    assert "E2400: DPS não encontrada" in res.output
+
+
+@respx.mock(assert_all_mocked=True)
+def test_consultar_id_da_dps_mal_formado_nao_chama_a_api(runner, pasta):
+    res = _rodar(runner, ["consultar", "DPS123"], pasta)
+    assert res.exit_code == 1 and "Id da DPS inválido" in res.output
+    assert not respx.calls
+
+
+@respx.mock
+def test_evento_grava_o_xml_do_cancelamento(runner, pasta):
+    respx.get(f"{SEFIN}/nfse/{CHAVE}/eventos/101101/1").mock(
+        return_value=httpx.Response(
+            200, json={"eventos": [{"chaveAcesso": CHAVE, "tipoEvento": 101101, "arquivoXml": compactar_b64("<evento/>")}]}
+        )
+    )
+    res = _rodar(runner, ["evento", CHAVE, "-o", pasta / "n"], pasta)
+    assert res.exit_code == 0, res.output
+    assert (pasta / "n" / f"{CHAVE}-evento-101101-1.xml").read_text(encoding="utf-8") == "<evento/>"
+
+
+@respx.mock
+def test_evento_inexistente_sai_com_4(runner, pasta):
+    respx.get(f"{SEFIN}/nfse/{CHAVE}/eventos/101101/1").mock(
+        return_value=httpx.Response(404, json={"erro": {"codigo": "E2220", "descricao": "Evento não encontrado"}})
+    )
+    res = _rodar(runner, ["evento", CHAVE], pasta)
+    assert res.exit_code == 4 and "E2220" in res.output
 
 
 @respx.mock
@@ -264,7 +337,8 @@ def test_danfse_indisponivel_sai_com_4(runner, pasta):
     respx.get(f"{ADN}/danfse/{CHAVE}").mock(return_value=httpx.Response(404))
     res = _rodar(runner, ["danfse", CHAVE, "--destino", pasta], pasta)
     assert res.exit_code == 4
-    assert "NT 008" in res.output
+    assert "DANFSe indisponível" in res.output and "NT 008" in res.output
+    assert "https://www.producaorestrita.nfse.gov.br/ConsultaPublica/" in res.output
 
 
 @respx.mock

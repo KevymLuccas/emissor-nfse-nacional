@@ -1,11 +1,21 @@
-"""Montagem do XML da DPS (Declaração de Prestação de Serviço), leiaute v1.01.
+"""Montagem do XML da DPS (Declaração de Prestação de Serviço), leiaute v1.02.
 
-Referências: Anexo I (leiaute e regras da DPS/NFS-e) e esquema ``DPS_v1.01.xsd``
+Referências: Anexo I (leiaute e regras da DPS/NFS-e) e esquema ``DPS_v1.02.xsd``
 publicados em https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica.
 
 O XML sai compacto (sem espaços nem quebras entre as tags), em UTF-8, com o
 namespace ``http://www.sped.fazenda.gov.br/nfse`` como namespace padrão e sem
 prefixos (a Sefin rejeita prefixos com o erro E1228).
+
+Diferenças da v1.02 em relação à v1.01 que afetam o que montamos:
+
+* ``versao="1.02"`` na raiz (a Sefin recusa ``1.01`` com E1235);
+* ``finNFSe`` (0 = NFS-e regular) logo depois de ``tpEmit``;
+* ``indDest`` (0 = o destinatário é o próprio tomador) depois de ``toma``
+  (ou de ``prest``, quando não há tomador);
+* ``xDescServ`` passou para o fim de ``cServ`` (depois de ``cNBS``/``cIntContrib``);
+* ``valores/vDedRed`` deixou de existir; a dedução/redução padrão (percentual ou
+  valor) agora vai em ``valores/vAjusteBC`` (``pAjusteBCISSQN``/``vAjusteBCISSQN``).
 """
 
 from __future__ import annotations
@@ -33,7 +43,12 @@ from .modelos import (
 from .xsd import VERSAO_LEIAUTE
 
 NS_NFSE = "http://www.sped.fazenda.gov.br/nfse"
-VERSAO_APLICATIVO_PADRAO = f"nfse-nacional-py/{__version__}"[:20]
+# verAplic (TSVerAplic) aceita no máximo 20 caracteres: o padrão cabe inteiro
+# (um teste garante isso; antes ele era cortado e saía "nfse-nacional-py/0.1").
+VERSAO_APLICATIVO_PADRAO = f"nfse-nacional/{__version__}"
+
+FINALIDADE_REGULAR = "0"  # finNFSe: 0 = NFS-e regular
+DESTINATARIO_E_O_TOMADOR = "0"  # indDest: 0 = o destinatário é o próprio tomador
 FUSO_BRASILIA = dt.timezone(dt.timedelta(hours=-3))
 
 # Faixa de séries reservada a "emissão com aplicativo próprio" (Anexo I, campo serie).
@@ -69,6 +84,22 @@ def gerar_id_dps(codigo_municipio: str, documento: str, serie: str | int, numero
     if not num or len(num) > 15 or int(num) < 1:
         raise ErroDados(f"número da DPS inválido: {numero!r}")
     return f"DPS{mun}{tipo}{doc.zfill(14)}{ser.zfill(5)}{num.zfill(15)}"
+
+
+PADRAO_ID_DPS = r"[0-9]{7}(1[0-9]{14}|2[0-9A-Z]{14})[0-9]{20}"  # TSIdDPS v1.02, sem o "DPS"
+
+
+def normalizar_id_dps(id_dps: str) -> str:
+    """Id da DPS com ou sem o prefixo ``DPS`` → só as 42 posições (como pede ``GET /dps/{id}``)."""
+    texto = (id_dps or "").strip().upper()
+    if texto.startswith("DPS"):
+        texto = texto[3:]
+    if not re.fullmatch(PADRAO_ID_DPS, texto):
+        raise ErroDados(
+            "Id da DPS inválido: esperado DPS + 42 posições (município 7, tipo 1, inscrição 14, "
+            "série 5, número 15), com ou sem o prefixo DPS"
+        )
+    return texto
 
 
 def formatar_valor(valor: Decimal | int | float | str) -> str:
@@ -194,11 +225,11 @@ def _servico(pai: etree._Element, nota: DadosNota) -> None:
     _sub(c, "cTribNac", s.codigo_tributacao_nacional)
     if s.codigo_tributacao_municipal:
         _sub(c, "cTribMun", s.codigo_tributacao_municipal)
-    _sub(c, "xDescServ", normalizar_texto(s.descricao, multilinha=True))
     if s.codigo_nbs:
         _sub(c, "cNBS", s.codigo_nbs)
     if s.codigo_interno:
         _sub(c, "cIntContrib", s.codigo_interno)
+    _sub(c, "xDescServ", normalizar_texto(s.descricao, multilinha=True))  # v1.02: último de cServ
     if s.informacoes_complementares:
         info = _sub(serv, "infoCompl")
         _sub(info, "xInfComp", normalizar_texto(s.informacoes_complementares))
@@ -216,11 +247,13 @@ def _valores(pai: etree._Element, nota: DadosNota) -> None:
         if v.desconto_condicionado is not None:
             _sub(desc, "vDescCond", formatar_valor(v.desconto_condicionado))
     if v.deducao_percentual is not None or v.deducao_valor is not None:
-        ded = _sub(val, "vDedRed")
+        # v1.02: vDedRed (pDR/vDR) foi substituído por vAjusteBC, com a mesma escolha
+        # entre percentual e valor para ajustar a base de cálculo do ISSQN.
+        ajuste = _sub(val, "vAjusteBC")
         if v.deducao_percentual is not None:
-            _sub(ded, "pDR", formatar_valor(v.deducao_percentual))
+            _sub(ajuste, "pAjusteBCISSQN", formatar_valor(v.deducao_percentual))
         else:
-            _sub(ded, "vDR", formatar_valor(v.deducao_valor))  # type: ignore[arg-type]
+            _sub(ajuste, "vAjusteBCISSQN", formatar_valor(v.deducao_valor))  # type: ignore[arg-type]
 
     trib = _sub(val, "trib")
     iss = v.issqn
@@ -306,10 +339,12 @@ def montar_dps_elemento(
     _sub(inf, "nDPS", str(nota.numero))
     _sub(inf, "dCompet", competencia.isoformat())
     _sub(inf, "tpEmit", "1")
+    _sub(inf, "finNFSe", FINALIDADE_REGULAR)
     _sub(inf, "cLocEmi", prestador.codigo_municipio)
     _prestador(inf, prestador)
     if nota.tomador is not None:
         _tomador(inf, nota.tomador)
+    _sub(inf, "indDest", DESTINATARIO_E_O_TOMADOR)
     _servico(inf, nota)
     _valores(inf, nota)
     return raiz

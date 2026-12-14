@@ -11,10 +11,10 @@ Tudo o que a documentação pública não deixa 100 % claro fica configurável:
 * **Nomes dos campos JSON.** O Manual Integrado diz apenas que os documentos
   trafegam "compactados no padrão GZip com representação base64binary" e que as
   mensagens usam JSON. Os nomes exatos (``dpsXmlGZipB64``, ``chaveAcesso``,
-  ``nfseXmlGZipB64``, ``erros``...) estão no Swagger, que só abre com
-  certificado; os padrões abaixo são os usados publicamente pela comunidade.
-  Ficam em :class:`CamposAPI` (``[api.campos]`` no toml) e a leitura da resposta
-  ignora maiúsculas/minúsculas.
+  ``nfseXmlGZipB64``, ``erros``/``erro``...) estão no Swagger da Sefin, que só
+  abre com certificado; os padrões abaixo foram conferidos nele e nas respostas
+  reais da produção restrita. Ficam em :class:`CamposAPI` (``[api.campos]`` no
+  toml) e a leitura da resposta ignora maiúsculas/minúsculas.
 """
 
 from __future__ import annotations
@@ -49,6 +49,9 @@ class Endpoints:
     consultar_dps: str = "/dps/{id}"  # GET (chave a partir do Id da DPS)
     eventos: str = "/nfse/{chave}/eventos"  # POST
     danfse: str = "/danfse/{chave}"  # GET no ADN (API suspensa pela NT 008)
+    eventos_consulta: str = "/nfse/{chave}/eventos/{tipo}/{seq}"  # GET
+    # Página de Consulta Pública do mesmo ambiente (usada nas mensagens do DANFSe).
+    consulta_publica: str = "https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave={chave}"
 
     def url_sefin(self, caminho: str, **kw: str) -> str:
         return self.sefin.rstrip("/") + caminho.format(**kw)
@@ -56,19 +59,27 @@ class Endpoints:
     def url_adn(self, caminho: str, **kw: str) -> str:
         return self.adn.rstrip("/") + caminho.format(**kw)
 
+    def url_consulta_publica(self, chave: str) -> str:
+        return self.consulta_publica.format(chave=chave)
+
+
+URL_CONSULTA_PUBLICA = {
+    Ambiente.PRODUCAO_RESTRITA: "https://www.producaorestrita.nfse.gov.br/ConsultaPublica/?tpc=1&chave={chave}",
+    Ambiente.PRODUCAO: "https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave={chave}",
+}
 
 ENDPOINTS_PADRAO: dict[Ambiente, Endpoints] = {
     Ambiente.PRODUCAO_RESTRITA: Endpoints(
         sefin="https://sefin.producaorestrita.nfse.gov.br/SefinNacional",
         adn="https://adn.producaorestrita.nfse.gov.br",
+        consulta_publica=URL_CONSULTA_PUBLICA[Ambiente.PRODUCAO_RESTRITA],
     ),
     Ambiente.PRODUCAO: Endpoints(
         sefin="https://sefin.nfse.gov.br/SefinNacional",
         adn="https://adn.nfse.gov.br",
+        consulta_publica=URL_CONSULTA_PUBLICA[Ambiente.PRODUCAO],
     ),
 }
-
-URL_CONSULTA_PUBLICA = "https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave={chave}"
 
 
 @dataclass(frozen=True)
@@ -78,11 +89,16 @@ class CamposAPI:
     envio_dps: str = "dpsXmlGZipB64"
     envio_evento: str = "pedidoRegistroEventoXmlGZipB64"
     chave: str = "chaveAcesso"
+    # Na resposta do POST /nfse o campo "idDps" traz, na prática, o Id da NFS-e
+    # ("NFS" + chave); o Id da DPS é lido do próprio XML enviado.
     id_dps: str = "idDps"
     nfse_xml: str = "nfseXmlGZipB64"
     evento_xml: str = "eventoXmlGZipB64"
-    erros: str = "erros"
+    erros: str = "erros"  # lista (NFSePostResponseErro)
+    erro: str = "erro"  # objeto único (ResponseErro: consultas e eventos)
     alertas: str = "alertas"
+    eventos: str = "eventos"  # lista devolvida por GET /nfse/{chave}/eventos/...
+    evento_arquivo: str = "arquivoXml"
     codigo: str = "codigo"
     descricao: str = "descricao"
     complemento: str = "complemento"

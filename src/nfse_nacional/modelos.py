@@ -432,8 +432,8 @@ class Valores(_Modelo):
     valor_servico: Decimal = Field(gt=0)  # vServPrest/vServ
     desconto_incondicionado: Optional[Decimal] = Field(default=None, ge=0)  # vDescIncond
     desconto_condicionado: Optional[Decimal] = Field(default=None, ge=0)  # vDescCond
-    deducao_percentual: Optional[Decimal] = Field(default=None, ge=0, le=100)  # vDedRed/pDR
-    deducao_valor: Optional[Decimal] = Field(default=None, ge=0)  # vDedRed/vDR
+    deducao_percentual: Optional[Decimal] = Field(default=None, ge=0, le=100)  # vAjusteBC/pAjusteBCISSQN (v1.01: vDedRed/pDR)
+    deducao_valor: Optional[Decimal] = Field(default=None, ge=0)  # vAjusteBC/vAjusteBCISSQN (v1.01: vDedRed/vDR)
     issqn: ISSQN = Field(default_factory=ISSQN)
     retencoes_federais: Optional[RetencoesFederais] = None
     total_tributos: Optional[TotalTributos] = None

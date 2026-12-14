@@ -1,12 +1,14 @@
 """Pedido de registro de evento: cancelamento de NFS-e (evento 101101).
 
-Leiaute ``pedRegEvento`` v1.01 (``pedRegEvento_v1.01.xsd`` / ``tiposEventos_v1.01.xsd``)
+Leiaute ``pedRegEvento`` v1.02 (``pedRegEvento_v1.02.xsd`` / ``tiposEventos_v1.02.xsd``)
 e Anexo II (leiaute e regras dos eventos).
 
+A chave de acesso (``TSChaveNFSe``) tem 50 posições e **não é só numérica**: o
+padrão da v1.02 é ``[0-9]{9}[0-9A-Z]{14}[0-9]{22}[0-9A-Z]{4}[0-9]`` (CNPJ
+alfanumérico e um trecho final com letras, como nas chaves geradas hoje pela Sefin).
+
 O ``Id`` de ``infPedReg`` é ``"PRE"`` + chave de acesso (50) + código do evento (6),
-o que fecha os 59 caracteres do padrão ``PRE[0-9]{56}`` do XSD. A anotação do XSD
-ainda cita um "número do pedido" no fim do Id, mas o padrão do próprio tipo e o
-Anexo II não deixam espaço para ele; seguimos o padrão.
+como no padrão ``TSIdPedRegEvt`` do XSD.
 """
 
 from __future__ import annotations
@@ -26,11 +28,23 @@ CODIGO_CANCELAMENTO = "101101"
 DESCRICAO_CANCELAMENTO = "Cancelamento de NFS-e"
 
 
+PADRAO_CHAVE = r"[0-9]{9}[0-9A-Z]{14}[0-9]{22}[0-9A-Z]{4}[0-9]"  # TSChaveNFSe (v1.02)
+
+
 def validar_chave(chave: str) -> str:
-    """Confere a chave de acesso da NFS-e (50 dígitos) e devolve só os dígitos."""
-    texto = (chave or "").strip()
-    if not re.fullmatch(r"\d{50}", texto):
-        raise ErroDados("a chave de acesso da NFS-e deve ter exatamente 50 dígitos")
+    """Confere a chave de acesso da NFS-e (50 posições, padrão ``TSChaveNFSe``).
+
+    Aceita o prefixo ``NFS`` (Id da NFS-e) e letras minúsculas; devolve a chave
+    sem prefixo e em maiúsculas.
+    """
+    texto = (chave or "").strip().upper()
+    if texto.startswith("NFS") and len(texto) == 53:
+        texto = texto[3:]
+    if not re.fullmatch(PADRAO_CHAVE, texto):
+        raise ErroDados(
+            "chave de acesso da NFS-e inválida: são 50 posições no padrão "
+            "[0-9]{9}[0-9A-Z]{14}[0-9]{22}[0-9A-Z]{4}[0-9] (TSChaveNFSe)"
+        )
     return texto
 
 
@@ -79,6 +93,7 @@ def montar_pedido_cancelamento(
     if cpf and not cpf_valido(cpf):
         raise ErroDados("CPF do autor inválido")
 
+    chave = validar_chave(chave)
     ident = gerar_id_evento(chave)
     momento = dh_evento or dt.datetime.now(fuso)
 
@@ -99,7 +114,7 @@ def montar_pedido_cancelamento(
         sub(inf, "CNPJAutor", cnpj)
     else:
         sub(inf, "CPFAutor", cpf)
-    sub(inf, "chNFSe", chave.strip())
+    sub(inf, "chNFSe", chave)
     ev = sub(inf, "e" + CODIGO_CANCELAMENTO)
     sub(ev, "xDesc", DESCRICAO_CANCELAMENTO)
     sub(ev, "cMotivo", str(int(cod)))

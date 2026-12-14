@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "emissor-nfse-nacional"
-version = "0.1.0"
+version = "0.2.0"
 description = "Biblioteca e CLI em Python para emitir NFS-e pelo Sistema Nacional NFS-e (Sefin Nacional): monta a DPS, valida no XSD oficial, assina e envia."
 readme = "README.md"
 requires-python = ">=3.10"

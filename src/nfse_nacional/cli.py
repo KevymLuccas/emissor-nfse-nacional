@@ -26,10 +26,11 @@ from . import __version__
 from .assinatura import CertificadoA1, assinar, carregar_pfx, verificar_assinatura
 from .cliente import ClienteNFSe
 from .config import ENV_SENHA, Configuracao, carregar_configuracao
-from .dps import extrair_id, montar_dps
+from .dps import extrair_id, montar_dps, normalizar_id_dps
 from .erros import ErroAPI, ErroAssinatura, ErroCertificado, ErroDados, ErroNFSe, ErroValidacaoXSD
+from .eventos import CODIGO_CANCELAMENTO
 from .modelos import Ambiente, DadosNota, MotivoCancelamento
-from .xsd import validar_xsd
+from .xsd import VERSAO_LEIAUTE, validar_xsd
 
 SAIDA_OK = 0
 SAIDA_DADOS = 1
@@ -40,7 +41,7 @@ SAIDA_NAO_CONFIRMADO = 6
 
 app = typer.Typer(
     name="nfse-nacional",
-    help="Emite, consulta e cancela NFS-e no Sistema Nacional (padrão nacional, leiaute v1.01).",
+    help=f"Emite, consulta e cancela NFS-e no Sistema Nacional (padrão nacional, leiaute v{VERSAO_LEIAUTE}).",
     no_args_is_help=True,
     add_completion=False,
     pretty_exceptions_enable=False,
@@ -217,7 +218,7 @@ def validar(
     xml = _montar(cfg, nota, ambiente)
     _executar(lambda: validar_xsd(xml))
     ident = extrair_id(xml)
-    typer.echo(f"{ident}: XML válido no XSD v1.01")
+    typer.echo(f"{ident}: XML válido no XSD v{VERSAO_LEIAUTE}")
     sufixo = "dps.xml"
     if not sem_assinatura:
         cert = _certificado(cfg, pfx)
@@ -250,29 +251,44 @@ def emitir(
     cert = _certificado(cfg, pfx)
     with _cliente(cfg, ambiente, cert) as cliente:
         res = _executar(lambda: cliente.emitir(xml))
-    ident = res.id_dps or extrair_id(res.xml_dps)
+    ident = res.id_dps  # Id da DPS (lido do XML enviado), não o "idDps" da resposta
     _gravar(saida, f"{ident}-dps-assinada.xml", res.xml_dps)
     for alerta in res.alertas:
         typer.secho(f"alerta: {alerta}", fg=typer.colors.YELLOW, err=True)
     if res.xml_nfse:
         caminho = _gravar(saida, f"{res.chave or ident}-nfse.xml", res.xml_nfse)
         typer.echo(f"NFS-e gravada em {caminho}")
+    typer.echo(f"Id da DPS: {ident}")
     typer.secho(f"NFS-e emitida. Chave de acesso: {res.chave}", fg=typer.colors.GREEN)
+
+
+def _parece_id_dps(texto: str) -> bool:
+    t = texto.strip().upper()
+    return t.startswith("DPS") or len(t) == 42
 
 
 @app.command()
 def consultar(
-    chave: str = typer.Argument(..., help="Chave de acesso da NFS-e (50 dígitos)."),
+    chave: str = typer.Argument(
+        ..., help="Chave de acesso da NFS-e (50 posições) ou Id da DPS (DPS + 42 posições, com ou sem o prefixo)."
+    ),
     config: Path = OPCAO_CONFIG,
     producao: bool = OPCAO_PRODUCAO,
     pfx: Optional[Path] = OPCAO_PFX,
     saida: Path = typer.Option(Path("notas"), "--saida", "-o", help="Pasta onde gravar o XML da NFS-e."),
 ) -> None:
-    """Consulta a NFS-e pela chave de acesso e grava o XML."""
+    """Consulta a NFS-e pela chave de acesso (ou pelo Id da DPS) e grava o XML."""
     cfg = _config(config)
     ambiente = Ambiente.PRODUCAO if producao else Ambiente.PRODUCAO_RESTRITA
+    id_dps = _executar(lambda: normalizar_id_dps(chave)) if _parece_id_dps(chave) else None
     cert = _certificado(cfg, pfx)
     with _cliente(cfg, ambiente, cert) as cliente:
+        if id_dps is not None:
+            encontrada = _executar(lambda: cliente.consultar_dps(id_dps))
+            if not encontrada:
+                _erro(f"a API não devolveu a chave de acesso para a DPS {id_dps}", SAIDA_API)
+            typer.echo(f"DPS {id_dps} -> chave de acesso {encontrada}")
+            chave = encontrada
         res = _executar(lambda: cliente.consultar(chave))
     if res.xml_nfse:
         caminho = _gravar(saida, f"{res.chave}-nfse.xml", res.xml_nfse)
@@ -283,7 +299,7 @@ def consultar(
 
 @app.command()
 def danfse(
-    chave: str = typer.Argument(..., help="Chave de acesso da NFS-e (50 dígitos)."),
+    chave: str = typer.Argument(..., help="Chave de acesso da NFS-e (50 posições)."),
     config: Path = OPCAO_CONFIG,
     producao: bool = OPCAO_PRODUCAO,
     pfx: Optional[Path] = OPCAO_PFX,
@@ -300,7 +316,7 @@ def danfse(
 
 @app.command()
 def cancelar(
-    chave: str = typer.Argument(..., help="Chave de acesso da NFS-e (50 dígitos)."),
+    chave: str = typer.Argument(..., help="Chave de acesso da NFS-e (50 posições)."),
     motivo: str = typer.Option(..., "--motivo", "-m", help="Justificativa (15 a 255 caracteres)."),
     codigo: int = typer.Option(1, "--codigo", help="1 erro na emissão, 2 serviço não prestado, 9 outros."),
     config: Path = OPCAO_CONFIG,
@@ -326,6 +342,29 @@ def cancelar(
         caminho = _gravar(saida, f"{res.chave}-evento-cancelamento.xml", res.xml_evento)
         typer.echo(f"evento gravado em {caminho}")
     typer.secho(f"NFS-e {res.chave} cancelada.", fg=typer.colors.GREEN)
+
+
+@app.command()
+def evento(
+    chave: str = typer.Argument(..., help="Chave de acesso da NFS-e (50 posições)."),
+    tipo: str = typer.Option(CODIGO_CANCELAMENTO, "--tipo", help="Código do evento (101101 = cancelamento)."),
+    seq: int = typer.Option(1, "--seq", help="Número sequencial do evento."),
+    config: Path = OPCAO_CONFIG,
+    producao: bool = OPCAO_PRODUCAO,
+    pfx: Optional[Path] = OPCAO_PFX,
+    saida: Path = typer.Option(Path("notas"), "--saida", "-o", help="Pasta onde gravar o XML do evento."),
+) -> None:
+    """Consulta um evento registrado para a NFS-e (ex.: confirmar o cancelamento)."""
+    cfg = _config(config)
+    ambiente = Ambiente.PRODUCAO if producao else Ambiente.PRODUCAO_RESTRITA
+    cert = _certificado(cfg, pfx)
+    with _cliente(cfg, ambiente, cert) as cliente:
+        res = _executar(lambda: cliente.consultar_evento(chave, tipo, seq))
+    if res.xml_evento:
+        caminho = _gravar(saida, f"{res.chave}-evento-{res.tipo}-{res.sequencial}.xml", res.xml_evento)
+        typer.secho(f"evento {res.tipo} nº {res.sequencial} da NFS-e {res.chave} gravado em {caminho}", fg=typer.colors.GREEN)
+    else:
+        typer.echo(json.dumps(res.resposta, ensure_ascii=False, indent=2))
 
 
 def main() -> None:

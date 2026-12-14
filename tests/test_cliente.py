@@ -28,12 +28,16 @@ from nfse_nacional import (
     verificar_assinatura,
 )
 from nfse_nacional.cliente import criar_contexto_ssl
+from nfse_nacional.dps import extrair_id
 from nfse_nacional.config import ENDPOINTS_PADRAO
 
 SEFIN = "https://sefin.producaorestrita.nfse.gov.br/SefinNacional"
 ADN = "https://adn.producaorestrita.nfse.gov.br"
-NFSE_XML = '<?xml version="1.0" encoding="UTF-8"?><NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01"><infNFSe Id="NFS' + CHAVE + '"/></NFSe>'
-EVENTO_XML = '<?xml version="1.0" encoding="UTF-8"?><evento xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01"/>'
+NFSE_XML = '<?xml version="1.0" encoding="UTF-8"?><NFSe xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.02"><infNFSe Id="NFS' + CHAVE + '"/></NFSe>'
+EVENTO_XML = '<?xml version="1.0" encoding="UTF-8"?><evento xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.02"/>'
+# A chave real tem letras nas posições do documento e do código aleatório (TSChaveNFSe).
+CHAVE_ALFA = "4106902" + "2" + "2" + "12ABC34501DE35" + "0000000000001" + "2612" + "00001" + "XW0A" + "7"
+assert len(CHAVE_ALFA) == 50
 
 
 @pytest.fixture
@@ -62,7 +66,8 @@ def test_emissao_com_sucesso(cliente, dps):
             201,
             json={
                 "tipoAmbiente": 2,
-                "idDps": "DPS355030821234567800019500001000000000000001",
+                # na prática a Sefin devolve aqui o Id da NFS-e ("NFS" + chave), não o da DPS
+                "idDps": "NFS" + CHAVE,
                 "chaveAcesso": CHAVE,
                 "nfseXmlGZipB64": compactar_b64(NFSE_XML),
                 "alertas": [{"Codigo": "A0001", "Descricao": "Alerta de teste", "Complemento": None}],
@@ -72,7 +77,8 @@ def test_emissao_com_sucesso(cliente, dps):
     res = cliente.emitir(dps)
     assert res.chave == CHAVE
     assert res.xml_nfse == NFSE_XML
-    assert res.id_dps.startswith("DPS3550308")
+    assert res.id_dps == extrair_id(dps) and res.id_dps.startswith("DPS3550308")
+    assert res.id_nfse == "NFS" + CHAVE
     assert [a.codigo for a in res.alertas] == ["A0001"]
     # o que foi enviado: DPS assinada, válida no XSD, compactada em GZip+Base64
     enviado = _enviado(rota, "dpsXmlGZipB64")
@@ -185,17 +191,89 @@ def test_consulta_inexistente(cliente):
 
 
 def test_consulta_com_chave_invalida_nao_chama_a_api(cliente):
-    with pytest.raises(ErroDados, match="50 dígitos"):
+    with pytest.raises(ErroDados, match="chave de acesso da NFS-e inválida: são 50 posições"):
         cliente.consultar("123")
 
 
 @respx.mock
-def test_consulta_por_id_da_dps(cliente):
-    ident = "DPS355030821234567800019500001000000000000001"
-    respx.get(f"{SEFIN}/dps/{ident}").mock(return_value=httpx.Response(200, json={"chaveAcesso": CHAVE}))
-    assert cliente.consultar_dps(ident) == CHAVE
-    with pytest.raises(ErroDados):
-        cliente.consultar_dps("DPS123")
+def test_consulta_aceita_chave_alfanumerica_e_minuscula(cliente):
+    # a validação antiga (50 dígitos) recusava chaves reais com letras
+    rota = respx.get(f"{SEFIN}/nfse/{CHAVE_ALFA}").mock(
+        return_value=httpx.Response(200, json={"chaveAcesso": CHAVE_ALFA, "nfseXmlGZipB64": compactar_b64(NFSE_XML)})
+    )
+    assert cliente.consultar(CHAVE_ALFA.lower()).chave == CHAVE_ALFA
+    assert cliente.consultar("NFS" + CHAVE_ALFA).chave == CHAVE_ALFA
+    assert rota.call_count == 2
+
+
+@pytest.mark.parametrize("ruim", ["A" + CHAVE_ALFA[1:], CHAVE_ALFA[:-1] + "X", CHAVE_ALFA[:49], CHAVE_ALFA + "1"])
+def test_chave_fora_do_padrao_tschavenfse(cliente, ruim):
+    with pytest.raises(ErroDados, match="TSChaveNFSe"):
+        cliente.consultar(ruim)
+
+
+IDENT_DPS = "DPS355030821234567800019500001000000000000001"
+
+
+@respx.mock
+@pytest.mark.parametrize("informado", [IDENT_DPS, IDENT_DPS[3:], IDENT_DPS.lower()])
+def test_consulta_por_id_da_dps_envia_so_as_42_posicoes(cliente, informado):
+    # com o prefixo "DPS" na rota a Sefin responde E2400
+    rota = respx.get(f"{SEFIN}/dps/{IDENT_DPS[3:]}").mock(return_value=httpx.Response(200, json={"chaveAcesso": CHAVE}))
+    assert cliente.consultar_dps(informado) == CHAVE
+    assert rota.call_count == 1
+
+
+@pytest.mark.parametrize("ruim", ["DPS123", "DPS" + "9" * 41, "XYZ355030821234567800019500001000000000000001"])
+def test_consulta_por_id_da_dps_invalido_nao_chama_a_api(cliente, ruim):
+    with pytest.raises(ErroDados, match="Id da DPS"):
+        cliente.consultar_dps(ruim)
+
+
+@respx.mock
+def test_erro_em_objeto_unico_e_lido(cliente):
+    # consultas e eventos devolvem {"erro": {...}} (ResponseErro), não a lista "erros"
+    respx.get(f"{SEFIN}/dps/{IDENT_DPS[3:]}").mock(
+        return_value=httpx.Response(
+            404,
+            json={"erro": {"codigo": "E2400", "descricao": "Id da DPS informado inválido", "complemento": None}},
+        )
+    )
+    with pytest.raises(ErroAPI) as info:
+        cliente.consultar_dps(IDENT_DPS)
+    assert info.value.status == 404
+    assert [m.codigo for m in info.value.mensagens] == ["E2400"]
+    assert "E2400: Id da DPS informado inválido" in str(info.value)
+
+
+@respx.mock
+def test_consulta_de_evento_de_cancelamento(cliente):
+    # formato real: lista "eventos" com o XML em "arquivoXml" (GZip+Base64)
+    respx.get(f"{SEFIN}/nfse/{CHAVE_ALFA}/eventos/101101/1").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "eventos": [
+                    {
+                        "chaveAcesso": CHAVE_ALFA,
+                        "tipoEvento": 101101,
+                        "numeroPedidoRegistroEvento": 1,
+                        "arquivoXml": compactar_b64(EVENTO_XML),
+                    }
+                ]
+            },
+        )
+    )
+    res = cliente.consultar_evento(CHAVE_ALFA)
+    assert (res.chave, res.tipo, res.sequencial) == (CHAVE_ALFA, "101101", 1)
+    assert res.xml_evento == EVENTO_XML
+
+
+def test_consulta_de_evento_valida_tipo_e_sequencial(cliente):
+    with pytest.raises(ErroDados, match="6 dígitos"):
+        cliente.consultar_evento(CHAVE, "1011")
+    with pytest.raises(ErroDados, match="começa em 1"):
+        cliente.consultar_evento(CHAVE, "101101", 0)
 
 
 # ------------------------------------------------------------------ DANFSe
@@ -224,8 +302,31 @@ def test_danfse_404_explica_suspensao_e_consulta_publica(cliente, tmp_path):
     with pytest.raises(ErroAPI) as info:
         cliente.baixar_danfse(CHAVE, tmp_path)
     texto = str(info.value)
-    assert "NT 008" in texto and f"ConsultaPublica/?tpc=1&chave={CHAVE}" in texto
+    assert info.value.status == 404
+    assert "DANFSe indisponível" in texto and "produção restrita" in texto and "NT 008" in texto
+    # o link aponta para a Consulta Pública do MESMO ambiente
+    assert f"https://www.producaorestrita.nfse.gov.br/ConsultaPublica/?tpc=1&chave={CHAVE}" in texto
     assert list(tmp_path.iterdir()) == []
+
+
+@respx.mock
+def test_danfse_404_com_chave_alfanumerica_chega_a_chamar_o_adn(cliente, tmp_path):
+    # antes, a chave real (com letras) era recusada localmente e o 404 nunca era explicado
+    rota = respx.get(f"{ADN}/danfse/{CHAVE_ALFA}").mock(return_value=httpx.Response(404, text=""))
+    with pytest.raises(ErroAPI, match="DANFSe indisponível"):
+        cliente.baixar_danfse(CHAVE_ALFA, tmp_path)
+    assert rota.call_count == 1
+
+
+@respx.mock
+def test_danfse_404_em_producao_aponta_consulta_publica_de_producao(certificado, tmp_path):
+    respx.get(f"https://adn.nfse.gov.br/danfse/{CHAVE}").mock(return_value=httpx.Response(404))
+    with ClienteNFSe(Ambiente.PRODUCAO, certificado=certificado) as cli:
+        with pytest.raises(ErroAPI) as info:
+            cli.baixar_danfse(CHAVE, tmp_path)
+    texto = str(info.value)
+    assert f"https://www.nfse.gov.br/ConsultaPublica/?tpc=1&chave={CHAVE}" in texto
+    assert "producaorestrita" not in texto
 
 
 @respx.mock
@@ -253,6 +354,22 @@ def test_cancelamento(cliente):
     ns = {"n": "http://www.sped.fazenda.gov.br/nfse"}
     assert raiz.findtext("n:infPedReg/n:CNPJAutor", namespaces=ns) == CNPJ_PRESTADOR  # lido do e-CNPJ
     assert raiz.findtext("n:infPedReg/n:chNFSe", namespaces=ns) == CHAVE
+
+
+@respx.mock
+def test_cancelamento_com_chave_alfanumerica(cliente):
+    rota = respx.post(f"{SEFIN}/nfse/{CHAVE_ALFA}/eventos").mock(
+        return_value=httpx.Response(201, json={"eventoXmlGZipB64": compactar_b64(EVENTO_XML)})
+    )
+    res = cliente.cancelar(CHAVE_ALFA.lower(), "Erro na descrição do serviço", 1)
+    enviado = _enviado(rota, "pedidoRegistroEventoXmlGZipB64")
+    assert erros_xsd(enviado) == []
+    raiz = etree.fromstring(enviado.encode())
+    ns = {"n": "http://www.sped.fazenda.gov.br/nfse"}
+    assert raiz.get("versao") == "1.02"
+    assert raiz.findtext("n:infPedReg/n:chNFSe", namespaces=ns) == CHAVE_ALFA
+    assert raiz.find("n:infPedReg", ns).get("Id") == "PRE" + CHAVE_ALFA + "101101"
+    assert res.chave == CHAVE_ALFA
 
 
 @respx.mock

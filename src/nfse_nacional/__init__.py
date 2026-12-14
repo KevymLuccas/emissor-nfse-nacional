@@ -1,13 +1,13 @@
-"""Emissor de NFS-e do Sistema Nacional (padrão nacional, leiaute v1.01).
+"""Emissor de NFS-e do Sistema Nacional (padrão nacional, leiaute v1.02).
 
 Monta a DPS, valida no XSD oficial, assina (XMLDSig) e conversa com as APIs da
 Sefin Nacional e do ADN usando o certificado A1 da empresa.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 from .assinatura import CertificadoA1, assinar, carregar_pfx, certificado_embutido, verificar_assinatura
-from .cliente import ClienteNFSe, ResultadoConsulta, ResultadoEmissao, ResultadoEvento
+from .cliente import ClienteNFSe, ResultadoConsulta, ResultadoConsultaEvento, ResultadoEmissao, ResultadoEvento
 from .compactacao import compactar_b64, descompactar_b64
 from .config import CamposAPI, Configuracao, Endpoints, carregar_configuracao
 from .dps import gerar_id_dps, montar_dps
@@ -67,6 +67,7 @@ __all__ = [
     "RegimeApuracaoSN",
     "RegimeEspecial",
     "ResultadoConsulta",
+    "ResultadoConsultaEvento",
     "ResultadoEmissao",
     "ResultadoEvento",
     "RetencaoISSQN",

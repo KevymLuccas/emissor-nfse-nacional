@@ -31,7 +31,8 @@ timeout = 30
 # adn_producao = "https://adn.nfse.gov.br"
 # caminho_danfse = "/danfse/{chave}"
 
-# Nomes dos campos JSON (configuráveis porque o Swagger oficial só abre com certificado).
+# Nomes dos campos JSON (conferidos no Swagger oficial e na produção restrita;
+# ficam configuráveis caso a API mude).
 # [api.campos]
 # envio_dps = "dpsXmlGZipB64"
 # chave = "chaveAcesso"

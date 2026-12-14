@@ -1,15 +1,19 @@
-"""Validação contra os esquemas XSD oficiais (pacote v1.01, incluso no pacote Python).
+"""Validação contra os esquemas XSD oficiais (pacote v1.02, incluso no pacote Python).
+
+A Sefin Nacional recusa DPS no leiaute v1.01 (``E1235``: "The value '1.01' is
+invalid according to its datatype TVerNFSe"), por isso só a v1.02 é suportada.
 
 Ajuste de compatibilidade
 -------------------------
-O tipo ``TSSerieDPS`` do pacote oficial usa o padrão ``^0{0,4}\\d{1,5}$``. Na
-sintaxe de expressões regulares do XML Schema, ``^`` e ``$`` **não** são
-âncoras e sim caracteres literais, então um validador que segue a especificação
-(como o libxml2, usado pelo lxml) rejeita qualquer série real ("1", "00001"...).
-O validador da Sefin (.NET) trata ``^``/``$`` como âncoras. Para reproduzir esse
-comportamento, ao carregar o esquema removemos ``^`` do início e ``$`` do fim de
-qualquer ``xs:pattern``. O ajuste é feito só em memória: os arquivos ``.xsd``
-distribuídos continuam idênticos aos oficiais.
+O pacote v1.01 trazia padrões como ``^0{0,4}\\d{1,5}$``. Na sintaxe de
+expressões regulares do XML Schema, ``^`` e ``$`` **não** são âncoras e sim
+caracteres literais, então um validador que segue a especificação (como o
+libxml2, usado pelo lxml) rejeitaria qualquer valor real. O validador da Sefin
+(.NET) trata ``^``/``$`` como âncoras. Para reproduzir esse comportamento, ao
+carregar o esquema removemos ``^`` do início e ``$`` do fim de qualquer
+``xs:pattern``. O pacote v1.02 não tem mais esses padrões, mas o ajuste fica
+para pacotes futuros. É feito só em memória: os arquivos ``.xsd`` distribuídos
+continuam idênticos aos oficiais.
 """
 
 from __future__ import annotations
@@ -23,7 +27,7 @@ from lxml import etree
 
 from .erros import ErroValidacaoXSD
 
-VERSAO_LEIAUTE = "1.01"
+VERSAO_LEIAUTE = "1.02"
 
 ESQUEMAS = {
     "DPS": "DPS_v{v}.xsd",

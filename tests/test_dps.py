@@ -102,14 +102,24 @@ def test_serie_fora_da_faixa_de_aplicativo_proprio(prestador_sn, serie):
 
 def test_cabecalho_da_dps(prestador_sn):
     xml = _xml(prestador_sn, nota(total=TOTAL_SN))
-    assert xml.startswith('<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.01">')
+    assert xml.startswith('<?xml version="1.0" encoding="UTF-8"?><DPS xmlns="http://www.sped.fazenda.gov.br/nfse" versao="1.02">')
     raiz = _raiz(xml)
     assert _txt(raiz, "n:infDPS/n:tpAmb") == "2"
     assert _txt(raiz, "n:infDPS/n:dhEmi") == "2026-12-10T14:30:05-03:00"
     assert _txt(raiz, "n:infDPS/n:dCompet") == "2026-12-10"
     assert _txt(raiz, "n:infDPS/n:tpEmit") == "1"
+    assert _txt(raiz, "n:infDPS/n:finNFSe") == "0"
+    assert _txt(raiz, "n:infDPS/n:indDest") == "0"
     assert _txt(raiz, "n:infDPS/n:cLocEmi") == "3550308"
-    assert _txt(raiz, "n:infDPS/n:verAplic").startswith("nfse-nacional-py/")
+
+
+def test_veraplic_padrao_traz_a_versao_inteira(prestador_sn):
+    # Antes era "nfse-nacional-py/0.1.0" cortado em 20 caracteres ("nfse-nacional-py/0.1").
+    from nfse_nacional import __version__
+
+    ver = _txt(_raiz(_xml(prestador_sn, nota(total=TOTAL_SN))), "n:infDPS/n:verAplic")
+    assert ver == f"nfse-nacional/{__version__}"
+    assert len(ver) <= 20  # TSVerAplic
 
 
 def test_xml_compacto_sem_prefixos(prestador_sn):

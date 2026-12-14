@@ -4,11 +4,16 @@ Métodos (Manual de Contribuintes - Emissor Público API e Manual Integrado):
 
 * ``POST /nfse``: recebe a DPS e devolve a NFS-e (síncrono);
 * ``GET /nfse/{chaveAcesso}``: consulta a NFS-e;
-* ``GET /dps/{id}``: descobre a chave de acesso a partir do Id da DPS;
+* ``GET /dps/{id}``: descobre a chave de acesso a partir do Id da DPS (o ``id``
+  vai sem o prefixo ``DPS``: só as 42 posições; com o prefixo a Sefin responde E2400);
 * ``POST /nfse/{chaveAcesso}/eventos``: registra eventos (aqui, cancelamento);
+* ``GET /nfse/{chaveAcesso}/eventos/{tipo}/{seq}``: consulta um evento registrado;
 * ``GET /danfse/{chaveAcesso}`` (ADN): PDF do DANFSe. A NT 008 (DANFSe v1.03)
-  suspendeu essa API; quando ela responde 404 a biblioteca explica isso e indica a
-  Consulta Pública.
+  suspendeu essa API (na produção restrita ela responde 404); a biblioteca
+  explica isso e indica a Consulta Pública do mesmo ambiente.
+
+Erros: a emissão devolve uma lista ``erros``; consultas e eventos devolvem um
+objeto único ``erro`` (``ResponseErro`` do Swagger). As duas formas são lidas.
 
 Sobre o certificado do cliente: o módulo ``ssl`` do Python só carrega chave e
 certificado a partir de arquivo. Por isso a chave é gravada **cifrada** com uma
@@ -37,10 +42,10 @@ from lxml import etree
 
 from .assinatura import ALGORITMO_PADRAO, NS_DS, CertificadoA1, Senha, assinar, carregar_pfx
 from .compactacao import compactar_b64, descompactar_b64
-from .config import ENDPOINTS_PADRAO, URL_CONSULTA_PUBLICA, CamposAPI, Endpoints
-from .dps import FUSO_BRASILIA, NS_NFSE, VERSAO_APLICATIVO_PADRAO, extrair_id
+from .config import ENDPOINTS_PADRAO, CamposAPI, Endpoints
+from .dps import FUSO_BRASILIA, NS_NFSE, VERSAO_APLICATIVO_PADRAO, extrair_id, normalizar_id_dps
 from .erros import ErroAPI, ErroCertificado, ErroDados, ErroNFSe, Mensagem
-from .eventos import montar_pedido_cancelamento, validar_chave
+from .eventos import CODIGO_CANCELAMENTO, montar_pedido_cancelamento, validar_chave
 from .modelos import Ambiente, MotivoCancelamento
 from .xsd import validar_xsd
 
@@ -52,14 +57,20 @@ log = logging.getLogger("nfse_nacional")
 
 @dataclass
 class ResultadoEmissao:
-    """NFS-e gerada a partir da DPS."""
+    """NFS-e gerada a partir da DPS.
+
+    ``id_dps`` é o ``Id`` de ``infDPS`` (``DPS`` + 42 posições), lido do XML enviado.
+    ``id_nfse`` é o identificador devolvido pela API no campo ``idDps``, que na
+    prática é o Id da NFS-e (``NFS`` + chave de acesso).
+    """
 
     chave: Optional[str]
-    id_dps: Optional[str]
+    id_dps: str
     xml_nfse: Optional[str]
     xml_dps: str  # DPS assinada que foi enviada
     alertas: list[Mensagem] = field(default_factory=list)
     resposta: dict[str, Any] = field(default_factory=dict)
+    id_nfse: Optional[str] = None
 
 
 @dataclass
@@ -75,6 +86,17 @@ class ResultadoEvento:
     xml_pedido: str  # pedido de registro assinado que foi enviado
     xml_evento: Optional[str]
     alertas: list[Mensagem] = field(default_factory=list)
+    resposta: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ResultadoConsultaEvento:
+    """Evento registrado para a NFS-e, lido por ``GET /nfse/{chave}/eventos/{tipo}/{seq}``."""
+
+    chave: str
+    tipo: str
+    sequencial: int
+    xml_evento: Optional[str]
     resposta: dict[str, Any] = field(default_factory=dict)
 
 
@@ -241,7 +263,9 @@ class ClienteNFSe:
             if resp.is_success:
                 raise ErroAPI(resp.status_code, corpo=resp.text, detalhe="resposta não é um objeto JSON")
             raise ErroAPI(resp.status_code, corpo=resp.text)
+        # "erros" (lista, emissão) e "erro" (objeto único, consultas/eventos)
         erros = _mensagens(_pegar(dados, self.campos.erros), self.campos)
+        erros += _mensagens(_pegar(dados, self.campos.erro), self.campos)
         if erros or not resp.is_success:
             detalhe = ""
             if not erros:  # ProblemDetails (RFC 7807) ou mensagem simples
@@ -270,9 +294,11 @@ class ClienteNFSe:
         corpo = {self.campos.envio_dps: compactar_b64(xml)}
         resp = self._requisitar("POST", self.endpoints.url_sefin(self.endpoints.emitir), json=corpo)
         dados = self._json(resp)
+        chave = _pegar(dados, self.campos.chave)
         return ResultadoEmissao(
-            chave=_pegar(dados, self.campos.chave),
-            id_dps=_pegar(dados, self.campos.id_dps) or extrair_id(xml),
+            chave=chave.strip().upper() if isinstance(chave, str) else chave,
+            id_dps=extrair_id(xml),
+            id_nfse=_pegar(dados, self.campos.id_dps),
             xml_nfse=self._xml_da_resposta(dados, self.campos.nfse_xml),
             xml_dps=xml,
             alertas=_mensagens(_pegar(dados, self.campos.alertas), self.campos),
@@ -280,7 +306,7 @@ class ClienteNFSe:
         )
 
     def consultar(self, chave: str) -> ResultadoConsulta:
-        """Consulta a NFS-e pela chave de acesso (50 dígitos)."""
+        """Consulta a NFS-e pela chave de acesso (50 posições, padrão ``TSChaveNFSe``)."""
         chave = validar_chave(chave)
         resp = self._requisitar("GET", self.endpoints.url_sefin(self.endpoints.consultar, chave=chave))
         dados = self._json(resp)
@@ -291,11 +317,31 @@ class ClienteNFSe:
         )
 
     def consultar_dps(self, id_dps: str) -> Optional[str]:
-        """Devolve a chave de acesso da NFS-e gerada a partir do Id da DPS."""
-        if not re.fullmatch(r"DPS\d{42}", id_dps or ""):
-            raise ErroDados("Id da DPS inválido (esperado DPS + 42 dígitos)")
-        resp = self._requisitar("GET", self.endpoints.url_sefin(self.endpoints.consultar_dps, id=id_dps))
+        """Devolve a chave de acesso da NFS-e gerada a partir do Id da DPS.
+
+        Aceita o Id com ou sem o prefixo ``DPS``; a API recebe só as 42 posições.
+        """
+        ident = normalizar_id_dps(id_dps)
+        resp = self._requisitar("GET", self.endpoints.url_sefin(self.endpoints.consultar_dps, id=ident))
         return _pegar(self._json(resp), self.campos.chave)
+
+    def consultar_evento(
+        self, chave: str, tipo: Union[str, int] = CODIGO_CANCELAMENTO, sequencial: int = 1
+    ) -> ResultadoConsultaEvento:
+        """Consulta um evento registrado para a NFS-e (padrão: cancelamento 101101, nº 1)."""
+        chave = validar_chave(chave)
+        tipo = str(tipo)
+        if not re.fullmatch(r"\d{6}", tipo):
+            raise ErroDados("tipo de evento deve ter 6 dígitos (ex.: 101101)")
+        if int(sequencial) < 1:
+            raise ErroDados("o número sequencial do evento começa em 1")
+        url = self.endpoints.url_sefin(self.endpoints.eventos_consulta, chave=chave, tipo=tipo, seq=str(int(sequencial)))
+        dados = self._json(self._requisitar("GET", url))
+        xml = self._xml_da_resposta(dados, self.campos.evento_xml)
+        lista = _pegar(dados, self.campos.eventos)
+        if xml is None and isinstance(lista, list) and lista:
+            xml = self._xml_da_resposta(lista[0], self.campos.evento_arquivo)
+        return ResultadoConsultaEvento(chave=chave, tipo=tipo, sequencial=int(sequencial), xml_evento=xml, resposta=dados)
 
     def cancelar(
         self,
@@ -344,14 +390,20 @@ class ClienteNFSe:
         chave = validar_chave(chave)
         url = self.endpoints.url_adn(self.endpoints.danfse, chave=chave)
         resp = self._requisitar("GET", url, headers={"Accept": "application/pdf"})
-        consulta = URL_CONSULTA_PUBLICA.format(chave=chave)
+        consulta = self.endpoints.url_consulta_publica(chave)
         if resp.status_code == 404:
+            onde = (
+                "Na produção restrita esse serviço não está disponível"
+                if self.ambiente is Ambiente.PRODUCAO_RESTRITA
+                else "O ADN não devolveu o PDF"
+            )
             raise ErroAPI(
                 404,
-                corpo=resp.text,
+                corpo=resp.text[:300],
                 detalhe=(
-                    "DANFSe não encontrado. A API de DANFSe do ADN foi suspensa pela NT 008 "
-                    f"(DANFSe v1.03); gere o PDF pela Consulta Pública: {consulta}"
+                    f"DANFSe indisponível pela API (HTTP 404). {onde}: a API de DANFSe do ADN foi "
+                    "suspensa pela NT 008 (DANFSe v1.03). A NFS-e continua válida; gere o PDF pela "
+                    f"Consulta Pública: {consulta}"
                 ),
             )
         if not resp.is_success:
